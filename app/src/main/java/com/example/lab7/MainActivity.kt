@@ -35,11 +35,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun CityInputScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    var cityInput by rememberSaveable { mutableStateOf("Tarnów") }
+    var cityInput by rememberSaveable { mutableStateOf(CityPreferences.getLastValidCity(context)) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var isNavigating by remember { mutableStateOf(false) }
 
-    // Odbieranie powodu niepowodzenia z WeatherActivity (Punkt 2)
     val weatherLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -68,7 +67,7 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
             value = cityInput,
             onValueChange = {
                 cityInput = it
-                errorMessage = null // Wyczyszczenie błędu przy poprawianiu nazwy
+                errorMessage = null
             },
             label = { Text("Miasto") },
             isError = errorMessage != null,

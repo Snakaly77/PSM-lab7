@@ -35,7 +35,6 @@ data class WeatherData(
     val description: String
 )
 
-// Stan ekranu pogody opisany jednym typem o trzech wariantach (Punkt 2)
 sealed interface WeatherUiState {
     data object Loading : WeatherUiState
     data class Success(val data: WeatherData) : WeatherUiState
@@ -81,18 +80,21 @@ fun WeatherScreen(
     onErrorReturn: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var uiState by remember { mutableStateOf<WeatherUiState>(WeatherUiState.Loading) }
 
-    // Klucz city gwarantuje, że obrót ekranu w trakcie ładowania nie powtórzy zapytania bez końca
     LaunchedEffect(city) {
         if (city.isBlank()) {
             onErrorReturn("Wpisz nazwę miasta")
             return@LaunchedEffect
         }
-        uiState = fetchWeatherSafely(city)
+        val result = fetchWeatherSafely(city)
+        if (result is WeatherUiState.Success) {
+            CityPreferences.saveLastValidCity(context, result.data.cityName)
+        }
+        uiState = result
     }
 
-    // Reakcja na błąd: automatyczny powrót do MainActivity z komunikatem
     LaunchedEffect(uiState) {
         val current = uiState
         if (current is WeatherUiState.Error) {
@@ -144,7 +146,7 @@ fun WeatherScreen(
                 WeatherDetailRow("Wiatr", "${current.windSpeed} m/s")
             }
             is WeatherUiState.Error -> {
-                // Ekran zamyka się automatycznie przez LaunchedEffect(uiState)
+
             }
         }
     }
@@ -169,7 +171,6 @@ fun WeatherDetailRow(label: String, value: String) {
     }
 }
 
-// Rozróżnienie wszystkich 4 przypadków błędów z tabeli w Zadaniu 2
 suspend fun fetchWeatherSafely(city: String): WeatherUiState = withContext(Dispatchers.IO) {
     val apiKey = BuildConfig.OPENWEATHER_API_KEY
     if (apiKey.isBlank()) {
