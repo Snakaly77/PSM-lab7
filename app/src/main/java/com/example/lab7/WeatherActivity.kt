@@ -9,11 +9,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -21,6 +25,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.compose.AsyncImage
 import com.example.lab7.ui.theme.Lab7Theme
 
 data class WeatherData(
@@ -30,7 +35,8 @@ data class WeatherData(
     val pressure: Int,
     val humidity: Int,
     val windSpeed: Double,
-    val description: String
+    val description: String,
+    val iconCode: String = ""
 )
 
 sealed interface WeatherUiState {
@@ -87,7 +93,6 @@ fun WeatherScreen(
 ) {
     val uiState by weatherViewModel.uiState.collectAsStateWithLifecycle()
 
-    // Wstrzymanie pętli 5-minutowej w tle i wznowienie po powrocie (Zadanie 3.2)
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         weatherViewModel.setScreenVisibility(true)
     }
@@ -127,7 +132,6 @@ fun WeatherScreen(
             val locale = LocalConfiguration.current.locales[0]
             val current = state.data
 
-            // Kontener obsługujący gest pociągnięcia w dół (PullToRefreshBox)
             PullToRefreshBox(
                 isRefreshing = state.isRefreshing,
                 onRefresh = { weatherViewModel.refreshManually() },
@@ -141,7 +145,6 @@ fun WeatherScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    // Pasek błędu przy nieudanym odświeżaniu (dane poniżej zostają widoczne!)
                     if (state.refreshError != null) {
                         Card(
                             colors = CardDefaults.cardColors(
@@ -158,16 +161,39 @@ fun WeatherScreen(
                         }
                     }
 
-                    Text(
-                        text = current.cityName,
-                        style = MaterialTheme.typography.headlineLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = current.description.replaceFirstChar { it.uppercase() },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    // Nagłówek z ikoną warunków pogodowych pobraną z sieci przez Coil 3 (Zadanie 4)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val iconUrl = if (current.iconCode.isNotBlank()) {
+                            "https://openweathermap.org/img/wn/${current.iconCode}@2x.png"
+                        } else {
+                            null
+                        }
+
+                        AsyncImage(
+                            model = iconUrl,
+                            contentDescription = current.description.ifBlank { "Ikona pogody" },
+                            placeholder = rememberVectorPainter(Icons.Outlined.Cloud),
+                            error = rememberVectorPainter(Icons.Outlined.CloudOff),
+                            modifier = Modifier.size(64.dp)
+                        )
+
+                        Column {
+                            Text(
+                                text = current.cityName,
+                                style = MaterialTheme.typography.headlineLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = current.description.replaceFirstChar { it.uppercase() },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
                     Text(
                         text = "${String.format(locale, "%.1f", current.temp)}°C",
                         style = MaterialTheme.typography.displayLarge,

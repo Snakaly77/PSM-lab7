@@ -113,7 +113,8 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                         pressure = dto.main.pressure,
                         humidity = dto.main.humidity,
                         windSpeed = dto.wind?.speed ?: 0.0,
-                        description = dto.weather.firstOrNull()?.description ?: ""
+                        description = dto.weather.firstOrNull()?.description ?: "",
+                        iconCode = dto.weather.firstOrNull()?.icon ?: ""
                     ),
                     isRefreshing = false,
                     refreshError = null,
