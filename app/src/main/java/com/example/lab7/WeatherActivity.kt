@@ -1,5 +1,8 @@
 package com.example.lab7
 
+import androidx.compose.ui.platform.LocalConfiguration
+import retrofit2.HttpException
+import kotlinx.serialization.SerializationException
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
@@ -120,6 +123,7 @@ fun WeatherScreen(
                 Spacer(modifier = Modifier.weight(1f))
             }
             is WeatherUiState.Success -> {
+                val locale = LocalConfiguration.current.locales[0]
                 val current = state.data
                 Text(
                     text = current.cityName,
@@ -132,7 +136,7 @@ fun WeatherScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "${String.format(Locale.getDefault(), "%.1f", current.temp)}°C",
+                    text = "${String.format(locale, "%.1f", current.temp)}°C",
                     style = MaterialTheme.typography.displayLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -140,7 +144,7 @@ fun WeatherScreen(
 
                 HorizontalDivider()
 
-                WeatherDetailRow("Odczuwalna", "${String.format(Locale.getDefault(), "%.1f", current.feelsLike)}°C")
+                WeatherDetailRow("Odczuwalna", "${String.format(locale, "%.1f", current.feelsLike)}°C")
                 WeatherDetailRow("Wilgotność", "${current.humidity}%")
                 WeatherDetailRow("Ciśnienie", "${current.pressure} hPa")
                 WeatherDetailRow("Wiatr", "${current.windSpeed} m/s")
@@ -171,66 +175,43 @@ fun WeatherDetailRow(label: String, value: String) {
     }
 }
 
-suspend fun fetchWeatherSafely(city: String): WeatherUiState = withContext(Dispatchers.IO) {
+suspend fun fetchWeatherSafely(city: String): WeatherUiState {
     val apiKey = BuildConfig.OPENWEATHER_API_KEY
     if (apiKey.isBlank()) {
-        return@withContext WeatherUiState.Error("Błąd konfiguracji (brak klucza API w local.properties)")
+        return WeatherUiState.Error("Błąd konfiguracji (brak klucza API w local.properties)")
     }
 
-    val encodedCity = URLEncoder.encode(city.trim(), "UTF-8")
     val lang = Locale.getDefault().language.ifBlank { "pl" }
-    val urlString = "https://api.openweathermap.org/data/2.5/weather?q=$encodedCity&appid=$apiKey&units=metric&lang=$lang"
 
-    var connection: HttpURLConnection? = null
-    try {
-        connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 5000
-            readTimeout = 5000
-        }
+    return try {
+        val dto = RetrofitClient.service.getCurrentWeather(
+            city = city.trim(),
+            apiKey = apiKey,
+            lang = lang
+        )
 
-        val responseCode = connection.responseCode
-        val stream = if (responseCode in 200..299) connection.inputStream else connection.errorStream
-        val rawBody = stream?.bufferedReader()?.use { it.readText() } ?: ""
-        Log.d("WEATHER_API", "HTTP $responseCode | $rawBody")
-
-        return@withContext when (responseCode) {
-            HttpURLConnection.HTTP_OK -> {
-                val root = JSONObject(rawBody)
-                val mainObj = root.getJSONObject("main")
-                val windObj = root.optJSONObject("wind")
-                val weatherArray = root.getJSONArray("weather")
-                val firstWeather = weatherArray.getJSONObject(0)
-
-                WeatherUiState.Success(
-                    WeatherData(
-                        cityName = root.optString("name", city),
-                        temp = mainObj.getDouble("temp"),
-                        feelsLike = mainObj.getDouble("feels_like"),
-                        pressure = mainObj.getInt("pressure"),
-                        humidity = mainObj.getInt("humidity"),
-                        windSpeed = windObj?.optDouble("speed", 0.0) ?: 0.0,
-                        description = firstWeather.optString("description", "")
-                    )
-                )
-            }
-            HttpURLConnection.HTTP_NOT_FOUND -> {
-                WeatherUiState.Error("Nie znaleziono takiego miasta. Proszę sprawdzić pisownię.")
-            }
-            HttpURLConnection.HTTP_UNAUTHORIZED -> {
-                WeatherUiState.Error("Błąd autoryzacji (kod 401): odrzucony klucz API.")
-            }
-            else -> {
-                WeatherUiState.Error("Błąd serwera (kod HTTP: $responseCode).")
-            }
+        WeatherUiState.Success(
+            WeatherData(
+                cityName = dto.name.ifBlank { city },
+                temp = dto.main.temp,
+                feelsLike = dto.main.feelsLike,
+                pressure = dto.main.pressure,
+                humidity = dto.main.humidity,
+                windSpeed = dto.wind?.speed ?: 0.0,
+                description = dto.weather.firstOrNull()?.description ?: ""
+            )
+        )
+    } catch (e: HttpException) {
+        when (e.code()) {
+            404 -> WeatherUiState.Error("Nie znaleziono takiego miasta. Proszę sprawdzić pisownię.")
+            401 -> WeatherUiState.Error("Błąd autoryzacji (kod 401): odrzucony klucz API.")
+            else -> WeatherUiState.Error("Błąd serwera (kod HTTP: ${e.code()}).")
         }
     } catch (e: IOException) {
         Log.e("WEATHER_API", "Błąd sieci / timeout", e)
         WeatherUiState.Error("Brak połączenia z internetem lub przekroczono czas oczekiwania.")
-    } catch (e: JSONException) {
+    } catch (e: SerializationException) {
         Log.e("WEATHER_API", "Nieoczekiwany kształt odpowiedzi JSON", e)
         WeatherUiState.Error("Otrzymano nieprawidłowe dane z serwera.")
-    } finally {
-        connection?.disconnect()
     }
 }
