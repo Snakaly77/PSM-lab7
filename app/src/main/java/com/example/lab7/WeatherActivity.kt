@@ -7,16 +7,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.lab7.ui.theme.Lab7Theme
-import java.util.Locale
 
 data class WeatherData(
     val cityName: String,
@@ -30,7 +35,12 @@ data class WeatherData(
 
 sealed interface WeatherUiState {
     data object Loading : WeatherUiState
-    data class Success(val data: WeatherData) : WeatherUiState
+    data class Success(
+        val data: WeatherData,
+        val isRefreshing: Boolean = false,
+        val refreshError: String? = null,
+        val lastUpdated: String = ""
+    ) : WeatherUiState
     data class Error(val userMessage: String) : WeatherUiState
 }
 
@@ -67,6 +77,7 @@ class WeatherActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WeatherScreen(
     city: String,
@@ -74,8 +85,15 @@ fun WeatherScreen(
     modifier: Modifier = Modifier,
     weatherViewModel: WeatherViewModel = viewModel()
 ) {
-    // Odbiór stanu z ViewModelu z poszanowaniem cyklu życia
     val uiState by weatherViewModel.uiState.collectAsStateWithLifecycle()
+
+    // Wstrzymanie pętli 5-minutowej w tle i wznowienie po powrocie (Zadanie 3.2)
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        weatherViewModel.setScreenVisibility(true)
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        weatherViewModel.setScreenVisibility(false)
+    }
 
     LaunchedEffect(city) {
         weatherViewModel.loadInitialWeather(city)
@@ -88,52 +106,94 @@ fun WeatherScreen(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        when (val state = uiState) {
-            is WeatherUiState.Loading -> {
-                Spacer(modifier = Modifier.weight(1f))
+    when (val state = uiState) {
+        is WeatherUiState.Loading -> {
+            Column(
+                modifier = modifier
+                    .fillMaxSize()
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
                 CircularProgressIndicator()
+                Spacer(modifier = Modifier.height(16.dp))
                 Text(
                     text = "Sprawdzanie pogody dla: $city...",
                     style = MaterialTheme.typography.bodyLarge
                 )
-                Spacer(modifier = Modifier.weight(1f))
             }
-            is WeatherUiState.Success -> {
-                val current = state.data
-                Text(
-                    text = current.cityName,
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = current.description.replaceFirstChar { it.uppercase() },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "${String.format(Locale.getDefault(), "%.1f", current.temp)}°C",
-                    style = MaterialTheme.typography.displayLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
+        }
+        is WeatherUiState.Success -> {
+            val locale = LocalConfiguration.current.locales[0]
+            val current = state.data
 
-                HorizontalDivider()
+            // Kontener obsługujący gest pociągnięcia w dół (PullToRefreshBox)
+            PullToRefreshBox(
+                isRefreshing = state.isRefreshing,
+                onRefresh = { weatherViewModel.refreshManually() },
+                modifier = modifier.fillMaxSize()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    // Pasek błędu przy nieudanym odświeżaniu (dane poniżej zostają widoczne!)
+                    if (state.refreshError != null) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = state.refreshError,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
 
-                WeatherDetailRow("Odczuwalna", "${String.format(Locale.getDefault(), "%.1f", current.feelsLike)}°C")
-                WeatherDetailRow("Wilgotność", "${current.humidity}%")
-                WeatherDetailRow("Ciśnienie", "${current.pressure} hPa")
-                WeatherDetailRow("Wiatr", "${current.windSpeed} m/s")
+                    Text(
+                        text = current.cityName,
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = current.description.replaceFirstChar { it.uppercase() },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${String.format(locale, "%.1f", current.temp)}°C",
+                        style = MaterialTheme.typography.displayLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    HorizontalDivider()
+
+                    WeatherDetailRow("Odczuwalna", "${String.format(locale, "%.1f", current.feelsLike)}°C")
+                    WeatherDetailRow("Wilgotność", "${current.humidity}%")
+                    WeatherDetailRow("Ciśnienie", "${current.pressure} hPa")
+                    WeatherDetailRow("Wiatr", "${current.windSpeed} m/s")
+
+                    if (state.lastUpdated.isNotBlank()) {
+                        Text(
+                            text = "Zaktualizowano o ${state.lastUpdated}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
-            is WeatherUiState.Error -> {
-                // Powrót realizowany przez LaunchedEffect(uiState)
-            }
+        }
+        is WeatherUiState.Error -> {
+            // Powrót realizowany przez LaunchedEffect(uiState)
         }
     }
 }
