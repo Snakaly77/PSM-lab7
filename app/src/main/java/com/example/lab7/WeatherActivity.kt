@@ -1,12 +1,8 @@
 package com.example.lab7
 
-import androidx.compose.ui.platform.LocalConfiguration
-import retrofit2.HttpException
-import kotlinx.serialization.SerializationException
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,15 +13,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.lab7.ui.theme.Lab7Theme
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import org.json.JSONException
-import org.json.JSONObject
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 import java.util.Locale
 
 data class WeatherData(
@@ -81,21 +71,14 @@ class WeatherActivity : ComponentActivity() {
 fun WeatherScreen(
     city: String,
     onErrorReturn: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    weatherViewModel: WeatherViewModel = viewModel()
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var uiState by remember { mutableStateOf<WeatherUiState>(WeatherUiState.Loading) }
+    // Odbiór stanu z ViewModelu z poszanowaniem cyklu życia
+    val uiState by weatherViewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(city) {
-        if (city.isBlank()) {
-            onErrorReturn("Wpisz nazwę miasta")
-            return@LaunchedEffect
-        }
-        val result = fetchWeatherSafely(city)
-        if (result is WeatherUiState.Success) {
-            CityPreferences.saveLastValidCity(context, result.data.cityName)
-        }
-        uiState = result
+        weatherViewModel.loadInitialWeather(city)
     }
 
     LaunchedEffect(uiState) {
@@ -123,7 +106,6 @@ fun WeatherScreen(
                 Spacer(modifier = Modifier.weight(1f))
             }
             is WeatherUiState.Success -> {
-                val locale = LocalConfiguration.current.locales[0]
                 val current = state.data
                 Text(
                     text = current.cityName,
@@ -136,7 +118,7 @@ fun WeatherScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "${String.format(locale, "%.1f", current.temp)}°C",
+                    text = "${String.format(Locale.getDefault(), "%.1f", current.temp)}°C",
                     style = MaterialTheme.typography.displayLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -144,13 +126,13 @@ fun WeatherScreen(
 
                 HorizontalDivider()
 
-                WeatherDetailRow("Odczuwalna", "${String.format(locale, "%.1f", current.feelsLike)}°C")
+                WeatherDetailRow("Odczuwalna", "${String.format(Locale.getDefault(), "%.1f", current.feelsLike)}°C")
                 WeatherDetailRow("Wilgotność", "${current.humidity}%")
                 WeatherDetailRow("Ciśnienie", "${current.pressure} hPa")
                 WeatherDetailRow("Wiatr", "${current.windSpeed} m/s")
             }
             is WeatherUiState.Error -> {
-
+                // Powrót realizowany przez LaunchedEffect(uiState)
             }
         }
     }
@@ -172,46 +154,5 @@ fun WeatherDetailRow(label: String, value: String) {
                 fontWeight = FontWeight.SemiBold
             )
         }
-    }
-}
-
-suspend fun fetchWeatherSafely(city: String): WeatherUiState {
-    val apiKey = BuildConfig.OPENWEATHER_API_KEY
-    if (apiKey.isBlank()) {
-        return WeatherUiState.Error("Błąd konfiguracji (brak klucza API w local.properties)")
-    }
-
-    val lang = Locale.getDefault().language.ifBlank { "pl" }
-
-    return try {
-        val dto = RetrofitClient.service.getCurrentWeather(
-            city = city.trim(),
-            apiKey = apiKey,
-            lang = lang
-        )
-
-        WeatherUiState.Success(
-            WeatherData(
-                cityName = dto.name.ifBlank { city },
-                temp = dto.main.temp,
-                feelsLike = dto.main.feelsLike,
-                pressure = dto.main.pressure,
-                humidity = dto.main.humidity,
-                windSpeed = dto.wind?.speed ?: 0.0,
-                description = dto.weather.firstOrNull()?.description ?: ""
-            )
-        )
-    } catch (e: HttpException) {
-        when (e.code()) {
-            404 -> WeatherUiState.Error("Nie znaleziono takiego miasta. Proszę sprawdzić pisownię.")
-            401 -> WeatherUiState.Error("Błąd autoryzacji (kod 401): odrzucony klucz API.")
-            else -> WeatherUiState.Error("Błąd serwera (kod HTTP: ${e.code()}).")
-        }
-    } catch (e: IOException) {
-        Log.e("WEATHER_API", "Błąd sieci / timeout", e)
-        WeatherUiState.Error("Brak połączenia z internetem lub przekroczono czas oczekiwania.")
-    } catch (e: SerializationException) {
-        Log.e("WEATHER_API", "Nieoczekiwany kształt odpowiedzi JSON", e)
-        WeatherUiState.Error("Otrzymano nieprawidłowe dane z serwera.")
     }
 }
