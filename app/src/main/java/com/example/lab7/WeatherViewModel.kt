@@ -7,8 +7,10 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
@@ -19,6 +21,15 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 class WeatherViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val networkMonitor = NetworkMonitor(application)
+
+    // Strumień stanu sieci z automatycznym wyrejestrowaniem callbacka, gdy brak obserwatorów
+    val isOnline: StateFlow<Boolean> = networkMonitor.isOnline.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = networkMonitor.isCurrentlyConnected()
+    )
 
     private val _uiState = MutableStateFlow<WeatherUiState>(WeatherUiState.Loading)
     val uiState: StateFlow<WeatherUiState> = _uiState.asStateFlow()
@@ -37,13 +48,16 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         startAutoRefreshLoop()
     }
 
-    // Wywoływane przez gest pociągnięcia w dół (PullToRefreshBox)
     fun refreshManually() {
         if (currentCity.isBlank()) return
+        // Gest pociągnięcia w dół bez sieci jest ignorowany (tabela 5.2)
+        if (!isOnline.value) {
+            Log.d("WEATHER_VM", "Pominięto ręczne odświeżanie — brak internetu")
+            return
+        }
         fetchWeather(isManualRefresh = true)
     }
 
-    // Reakcja na przejście aplikacji w tło / powrót na ekran (ON_START / ON_STOP)
     fun setScreenVisibility(visible: Boolean) {
         if (isScreenVisible == visible) return
         isScreenVisible = visible
@@ -54,13 +68,13 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // Pętla co 5 minut w zakresie ViewModelu (przeżywa obrót ekranu, zatrzymuje się w tle)
     private fun startAutoRefreshLoop() {
         autoRefreshJob?.cancel()
         autoRefreshJob = viewModelScope.launch {
             while (isScreenVisible) {
-                delay(5 * 60 * 1000L) // 5 minut
-                if (isScreenVisible && _uiState.value is WeatherUiState.Success) {
+                delay(5 * 60 * 1000L)
+                // Odświeżanie co 5 minut wykonuje się tylko przy otwartym ekranie i dostępnej sieci
+                if (isScreenVisible && isOnline.value && _uiState.value is WeatherUiState.Success) {
                     Log.d("WEATHER_VM", "Automatyczne odświeżenie po 5 minutach dla: $currentCity")
                     fetchWeather(isManualRefresh = true)
                 }
@@ -79,7 +93,6 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
             val previousSuccess = _uiState.value as? WeatherUiState.Success
 
             if (previousSuccess != null) {
-                // Zachowujemy istniejące dane na ekranie i włączamy kółko PullToRefresh
                 _uiState.update {
                     if (it is WeatherUiState.Success) it.copy(isRefreshing = true, refreshError = null) else it
                 }
@@ -95,7 +108,6 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
 
                 val lang = Locale.getDefault().language.ifBlank { "pl" }
                 val nowTime = LocalTime.now().format(timeFormatter)
-                Log.d("WEATHER_VM", "[$nowTime] Pobieranie pogody dla: $currentCity")
 
                 val dto = RetrofitClient.service.getCurrentWeather(
                     city = currentCity.trim(),
@@ -125,17 +137,14 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                 Log.e("WEATHER_VM", "Błąd pobierania: $errorText", e)
 
                 if (previousSuccess != null) {
-                    // Nieudane odświeżenie NIE kasuje danych — dokładamy komunikat błędu
                     _uiState.value = previousSuccess.copy(
                         isRefreshing = false,
                         refreshError = errorText
                     )
                 } else {
-                    // Pierwsze wejście zakończone błędem -> powrót do MainActivity
                     _uiState.value = WeatherUiState.Error(errorText)
                 }
             } finally {
-                // Gwarancja zdjęcia wskaźnika odświeżania na każdej ścieżce (sukces i błąd)
                 _uiState.update { state ->
                     if (state is WeatherUiState.Success && state.isRefreshing) {
                         state.copy(isRefreshing = false)

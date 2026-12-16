@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.lab7.ui.theme.Lab7Theme
 
 class MainActivity : ComponentActivity() {
@@ -35,7 +36,14 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun CityInputScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    var cityInput by rememberSaveable { mutableStateOf(CityPreferences.getLastValidCity(context)) }
+    val networkMonitor = remember { NetworkMonitor(context) }
+    val isOnline by networkMonitor.isOnline.collectAsStateWithLifecycle(
+        initialValue = networkMonitor.isCurrentlyConnected()
+    )
+
+    var cityInput by rememberSaveable {
+        mutableStateOf(CityPreferences.getLastValidCity(context))
+    }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var isNavigating by remember { mutableStateOf(false) }
 
@@ -57,6 +65,22 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        if (!isOnline) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Brak połączenia z internetem — wyszukiwanie jest zablokowane.",
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
         Text(
             text = "Aktualna pogoda",
             style = MaterialTheme.typography.headlineMedium,
@@ -85,7 +109,7 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
 
         Button(
             onClick = {
-                if (!isNavigating && cityInput.isNotBlank()) {
+                if (isOnline && !isNavigating && cityInput.isNotBlank()) {
                     isNavigating = true
                     errorMessage = null
                     val intent = Intent(context, WeatherActivity::class.java).apply {
@@ -94,7 +118,7 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
                     weatherLauncher.launch(intent)
                 }
             },
-            enabled = cityInput.isNotBlank() && !isNavigating,
+            enabled = isOnline && cityInput.isNotBlank() && !isNavigating,
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Sprawdź pogodę")

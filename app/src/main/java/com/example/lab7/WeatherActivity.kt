@@ -92,6 +92,7 @@ fun WeatherScreen(
     weatherViewModel: WeatherViewModel = viewModel()
 ) {
     val uiState by weatherViewModel.uiState.collectAsStateWithLifecycle()
+    val isOnline by weatherViewModel.isOnline.collectAsStateWithLifecycle()
 
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         weatherViewModel.setScreenVisibility(true)
@@ -129,6 +130,21 @@ fun WeatherScreen(
             }
         }
         is WeatherUiState.Success -> {
+            if (!isOnline) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Brak połączenia z internetem — odświeżanie niedostępne.",
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
             val locale = LocalConfiguration.current.locales[0]
             val current = state.data
 
