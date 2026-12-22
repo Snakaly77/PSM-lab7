@@ -138,6 +138,16 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
 
+                CityPreferences.saveLastWeatherSnapshot(
+                    context = getApplication(),
+                    snapshot = LastWeatherSnapshot(
+                        cityName = resolvedName,
+                        temp = dto.main.temp,
+                        description = dto.weather.firstOrNull()?.description ?: "",
+                        iconCode = dto.weather.firstOrNull()?.icon ?: ""
+                    )
+                )
+
                 _uiState.value = WeatherUiState.Success(
                     data = WeatherData(
                         cityName = resolvedName,

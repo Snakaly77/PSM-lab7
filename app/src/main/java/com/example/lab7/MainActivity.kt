@@ -135,6 +135,16 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
     var notificationMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var showNotificationRationale by remember { mutableStateOf(false) }
 
+    // Przy ponownym wejściu na ekran z włączonymi powiadomieniami upewniamy się,
+    // że unikalne zadanie cykliczne istnieje (KEEP nie tworzy duplikatów).
+    LaunchedEffect(Unit) {
+        if (CityPreferences.isNotificationsEnabled(context) &&
+            NotificationHelper.canPostNotifications(context)
+        ) {
+            WorkScheduler.schedulePeriodicWeatherCheck(context)
+        }
+    }
+
     val weatherLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -207,20 +217,23 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
             notificationsEnabled = false
             CityPreferences.setNotificationsEnabled(context, false)
+            WorkScheduler.cancelPeriodicWeatherCheck(context)
             notificationMessage =
                 "Powiadomienia dla aplikacji są wyłączone w ustawieniach systemowych."
             openNotificationSettings(context)
         } else if (!NotificationHelper.isChannelEnabled(context)) {
             notificationsEnabled = false
             CityPreferences.setNotificationsEnabled(context, false)
+            WorkScheduler.cancelPeriodicWeatherCheck(context)
             notificationMessage =
                 "Kanał „${NotificationHelper.CHANNEL_NAME}” jest wyłączony w ustawieniach."
             openNotificationSettings(context)
         } else {
             notificationsEnabled = true
             CityPreferences.setNotificationsEnabled(context, true)
+            WorkScheduler.schedulePeriodicWeatherCheck(context)
             notificationMessage =
-                "Powiadomienia włączone (kanał: „${NotificationHelper.CHANNEL_NAME}”)."
+                "Powiadomienia włączone (sprawdzanie w tle co min. 15 min)."
         }
     }
 
@@ -234,6 +247,7 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
             Log.d("WEATHER_NOTIFY", "Odmówiono uprawnienia POST_NOTIFICATIONS")
             notificationsEnabled = false
             CityPreferences.setNotificationsEnabled(context, false)
+            WorkScheduler.cancelPeriodicWeatherCheck(context)
             notificationMessage =
                 "Brak zgody na powiadomienia. Reszta aplikacji działa bez zmian."
         }
@@ -248,12 +262,12 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    // Aktualizacja stanu przełącznika po powrocie z ustawień systemowych
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         val allowed = NotificationHelper.canPostNotifications(context)
         if (CityPreferences.isNotificationsEnabled(context) && !allowed) {
             notificationsEnabled = false
             CityPreferences.setNotificationsEnabled(context, false)
+            WorkScheduler.cancelPeriodicWeatherCheck(context)
             notificationMessage = "Powiadomienia lub kanał zostały wyłączone w ustawieniach."
         }
     }
@@ -442,7 +456,11 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
+                    ) {
                         Text(
                             text = "Powiadomienia o pogodzie",
                             style = MaterialTheme.typography.titleMedium,
@@ -461,7 +479,9 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
                             if (!shouldEnable) {
                                 notificationsEnabled = false
                                 CityPreferences.setNotificationsEnabled(context, false)
-                                notificationMessage = "Powiadomienia wyłączone."
+                                WorkScheduler.cancelPeriodicWeatherCheck(context)
+                                notificationMessage =
+                                    "Powiadomienia wyłączone — zaplanowane odświeżanie w tle odwołane."
                                 return@Switch
                             }
 
@@ -510,6 +530,18 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Wyślij próbne powiadomienie")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        WorkScheduler.enqueueOneTimeWeatherCheck(context)
+                        notificationMessage =
+                            "Zlecono jednorazowe sprawdzenie w tle (sprawdź Logcat: WEATHER_WORKER)."
+                    },
+                    enabled = notificationsEnabled,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Sprawdź pogodę w tle teraz")
                 }
 
                 if (notificationMessage != null) {

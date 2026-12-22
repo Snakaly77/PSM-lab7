@@ -77,4 +77,5 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 }
