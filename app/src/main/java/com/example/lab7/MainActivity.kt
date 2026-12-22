@@ -10,7 +10,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -28,6 +27,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.lab7.ui.theme.Lab7Theme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,6 +90,7 @@ private fun openAppSettings(context: Context) {
 @Composable
 fun CityInputScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val networkMonitor = remember { NetworkMonitor(context) }
     val isOnline by networkMonitor.isOnline.collectAsStateWithLifecycle(
         initialValue = networkMonitor.isCurrentlyConnected()
@@ -102,6 +103,7 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
     var locationMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var showLocationRationale by remember { mutableStateOf(false) }
     var isNavigating by remember { mutableStateOf(false) }
+    var isFetchingLocation by remember { mutableStateOf(false) }
 
     val weatherLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -115,22 +117,43 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    val onLocationPermissionGranted: () -> Unit = {
-        val hasFine = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        val precision = if (hasFine) "dokładne" else "przybliżone"
-        Log.d("LOCATION_PERM", "Przyznano uprawnienie lokalizacji ($precision)")
-        locationMessage = "Przyznano położenie: $precision."
-        Toast.makeText(
-            context,
-            "Zgoda udzielona ($precision) — pobieranie GPS podepniemy w Zadaniu 2",
-            Toast.LENGTH_SHORT
-        ).show()
+    val fetchWeatherByLocation: () -> Unit = {
+        if (!isFetchingLocation && !isNavigating) {
+            isFetchingLocation = true
+            locationMessage = "Ustalanie bieżącego położenia..."
+            coroutineScope.launch {
+                val result = try {
+                    LocationHelper.fetchCurrentLocation(context)
+                } finally {
+                    isFetchingLocation = false
+                }
+
+                when (result) {
+                    is LocationResult.Success -> {
+                        locationMessage = null
+                        isNavigating = true
+                        val intent = Intent(context, WeatherActivity::class.java).apply {
+                            putExtra(WeatherActivity.EXTRA_LAT, result.lat)
+                            putExtra(WeatherActivity.EXTRA_LON, result.lon)
+                        }
+                        weatherLauncher.launch(intent)
+                    }
+                    is LocationResult.LocationDisabled -> {
+                        locationMessage =
+                            "Usługi lokalizacji są wyłączone. Włącz lokalizację w ustawieniach urządzenia."
+                    }
+                    is LocationResult.Unavailable -> {
+                        locationMessage =
+                            "Nie udało się ustalić położenia (pusty odczyt). Ustaw lokalizację i spróbuj ponownie."
+                    }
+                    is LocationResult.NoPermission -> {
+                        locationMessage = "Brak uprawnień do odczytu położenia."
+                    }
+                }
+            }
+        }
     }
 
-    // Rejestracja kontraktu na samej górze funkcji Composable (Zadanie 1.2)
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
@@ -138,7 +161,7 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
                 permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
 
         if (granted) {
-            onLocationPermissionGranted()
+            fetchWeatherByLocation()
         } else {
             Log.d("LOCATION_PERM", "Odmówiono dostępu do lokalizacji")
             locationMessage = "Brak zgody na lokalizację. Nadal możesz wpisać miasto ręcznie."
@@ -150,7 +173,6 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
         locationPermissionLauncher.launch(LOCATION_PERMISSIONS)
     }
 
-    // Wyjaśnienie pokazywane po pierwszej odmowie przed drugim pytaniem systemowym
     if (showLocationRationale) {
         AlertDialog(
             onDismissRequest = { showLocationRationale = false },
@@ -230,7 +252,7 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
 
         Button(
             onClick = {
-                if (isOnline && !isNavigating && cityInput.isNotBlank()) {
+                if (isOnline && !isNavigating && !isFetchingLocation && cityInput.isNotBlank()) {
                     isNavigating = true
                     errorMessage = null
                     val intent = Intent(context, WeatherActivity::class.java).apply {
@@ -239,7 +261,7 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
                     weatherLauncher.launch(intent)
                 }
             },
-            enabled = isOnline && cityInput.isNotBlank() && !isNavigating,
+            enabled = isOnline && cityInput.isNotBlank() && !isNavigating && !isFetchingLocation,
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Sprawdź pogodę")
@@ -252,29 +274,35 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
                 val wasAsked = CityPreferences.wasLocationPermissionAsked(context)
 
                 when {
-                    // Stan 1: Przyznane (dokładne lub przybliżone)
                     hasAnyLocationPermission(context) -> {
-                        onLocationPermissionGranted()
+                        fetchWeatherByLocation()
                     }
-                    // Stan 2: Odmówione raz — pokaż wyjaśnienie przed kolejnym pytaniem
                     shouldShowLocationRationale(activity) -> {
                         showLocationRationale = true
                     }
-                    // Stan 3: Odmówione trwale — bez migającego okna, od razu do ustawień
                     wasAsked -> {
-                        locationMessage = "Uprawnienie zostało trwale zablokowane — włącz je w ustawieniach."
+                        locationMessage =
+                            "Uprawnienie zostało trwale zablokowane — włącz je w ustawieniach."
                         openAppSettings(context)
                     }
-                    // Stan 4: Nie pytano — pierwsze wywołanie okna systemowego
                     else -> {
                         launchLocationRequest()
                     }
                 }
             },
-            enabled = isOnline && !isNavigating,
+            enabled = isOnline && !isNavigating && !isFetchingLocation,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Pogoda w moim miejscu")
+            if (isFetchingLocation) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Pobieranie położenia...")
+            } else {
+                Text("Pogoda w moim miejscu")
+            }
         }
 
         if (locationMessage != null) {

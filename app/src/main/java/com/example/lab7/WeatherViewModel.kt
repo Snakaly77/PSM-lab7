@@ -20,11 +20,15 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+sealed interface WeatherQuery {
+    data class ByCity(val city: String) : WeatherQuery
+    data class ByCoordinates(val lat: Double, val lon: Double) : WeatherQuery
+}
+
 class WeatherViewModel(application: Application) : AndroidViewModel(application) {
 
     private val networkMonitor = NetworkMonitor(application)
 
-    // Strumień stanu sieci z automatycznym wyrejestrowaniem callbacka, gdy brak obserwatorów
     val isOnline: StateFlow<Boolean> = networkMonitor.isOnline.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -34,34 +38,33 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     private val _uiState = MutableStateFlow<WeatherUiState>(WeatherUiState.Loading)
     val uiState: StateFlow<WeatherUiState> = _uiState.asStateFlow()
 
-    private var currentCity: String = ""
+    private var currentQuery: WeatherQuery? = null
     private var isScreenVisible: Boolean = true
     private var fetchJob: Job? = null
     private var autoRefreshJob: Job? = null
 
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
-    fun loadInitialWeather(city: String) {
-        if (currentCity == city && _uiState.value is WeatherUiState.Success) return
-        currentCity = city
-        fetchWeather(isManualRefresh = false)
+    fun loadInitialWeather(query: WeatherQuery) {
+        if (currentQuery == query && _uiState.value is WeatherUiState.Success) return
+        currentQuery = query
+        fetchWeather()
         startAutoRefreshLoop()
     }
 
     fun refreshManually() {
-        if (currentCity.isBlank()) return
-        // Gest pociągnięcia w dół bez sieci jest ignorowany (tabela 5.2)
+        if (currentQuery == null) return
         if (!isOnline.value) {
             Log.d("WEATHER_VM", "Pominięto ręczne odświeżanie — brak internetu")
             return
         }
-        fetchWeather(isManualRefresh = true)
+        fetchWeather()
     }
 
     fun setScreenVisibility(visible: Boolean) {
         if (isScreenVisible == visible) return
         isScreenVisible = visible
-        if (visible && currentCity.isNotBlank()) {
+        if (visible && currentQuery != null) {
             startAutoRefreshLoop()
         } else {
             autoRefreshJob?.cancel()
@@ -73,17 +76,17 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         autoRefreshJob = viewModelScope.launch {
             while (isScreenVisible) {
                 delay(5 * 60 * 1000L)
-                // Odświeżanie co 5 minut wykonuje się tylko przy otwartym ekranie i dostępnej sieci
                 if (isScreenVisible && isOnline.value && _uiState.value is WeatherUiState.Success) {
-                    Log.d("WEATHER_VM", "Automatyczne odświeżenie po 5 minutach dla: $currentCity")
-                    fetchWeather(isManualRefresh = true)
+                    Log.d("WEATHER_VM", "Automatyczne odświeżenie po 5 minutach dla: $currentQuery")
+                    fetchWeather()
                 }
             }
         }
     }
 
-    private fun fetchWeather(isManualRefresh: Boolean) {
-        if (currentCity.isBlank()) {
+    private fun fetchWeather() {
+        val query = currentQuery ?: return
+        if (query is WeatherQuery.ByCity && query.city.isBlank()) {
             _uiState.value = WeatherUiState.Error("Wpisz nazwę miasta")
             return
         }
@@ -109,13 +112,31 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                 val lang = Locale.getDefault().language.ifBlank { "pl" }
                 val nowTime = LocalTime.now().format(timeFormatter)
 
-                val dto = RetrofitClient.service.getCurrentWeather(
-                    city = currentCity.trim(),
-                    apiKey = apiKey,
-                    lang = lang
-                )
-                val resolvedName = dto.name.ifBlank { currentCity }
-                CityPreferences.saveLastValidCity(getApplication(), resolvedName)
+                val dto = when (query) {
+                    is WeatherQuery.ByCity -> RetrofitClient.service.getCurrentWeather(
+                        city = query.city.trim(),
+                        apiKey = apiKey,
+                        lang = lang
+                    )
+                    is WeatherQuery.ByCoordinates -> RetrofitClient.service.getCurrentWeatherByCoords(
+                        lat = query.lat,
+                        lon = query.lon,
+                        apiKey = apiKey,
+                        lang = lang
+                    )
+                }
+
+                if (dto.name.isNotBlank()) {
+                    CityPreferences.saveLastValidCity(getApplication(), dto.name)
+                }
+
+                val resolvedName = dto.name.ifBlank {
+                    when (query) {
+                        is WeatherQuery.ByCity -> query.city
+                        is WeatherQuery.ByCoordinates ->
+                            String.format(Locale.getDefault(), "%.2f, %.2f", query.lat, query.lon)
+                    }
+                }
 
                 _uiState.value = WeatherUiState.Success(
                     data = WeatherData(

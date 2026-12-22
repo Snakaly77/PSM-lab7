@@ -54,6 +54,8 @@ class WeatherActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_CITY = "com.example.lab7.EXTRA_CITY"
+        const val EXTRA_LAT = "com.example.lab7.EXTRA_LAT"
+        const val EXTRA_LON = "com.example.lab7.EXTRA_LON"
         const val EXTRA_ERROR_MSG = "com.example.lab7.EXTRA_ERROR_MSG"
     }
 
@@ -61,13 +63,20 @@ class WeatherActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val city = intent.getStringExtra(EXTRA_CITY) ?: ""
+        val query = if (intent.hasExtra(EXTRA_LAT) && intent.hasExtra(EXTRA_LON)) {
+            WeatherQuery.ByCoordinates(
+                lat = intent.getDoubleExtra(EXTRA_LAT, 0.0),
+                lon = intent.getDoubleExtra(EXTRA_LON, 0.0)
+            )
+        } else {
+            WeatherQuery.ByCity(intent.getStringExtra(EXTRA_CITY) ?: "")
+        }
 
         setContent {
             Lab7Theme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                     WeatherScreen(
-                        city = city,
+                        query = query,
                         onErrorReturn = { errorMessage ->
                             val resultIntent = Intent().apply {
                                 putExtra(EXTRA_ERROR_MSG, errorMessage)
@@ -86,7 +95,7 @@ class WeatherActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WeatherScreen(
-    city: String,
+    query: WeatherQuery,
     onErrorReturn: (String) -> Unit,
     modifier: Modifier = Modifier,
     weatherViewModel: WeatherViewModel = viewModel()
@@ -101,8 +110,8 @@ fun WeatherScreen(
         weatherViewModel.setScreenVisibility(false)
     }
 
-    LaunchedEffect(city) {
-        weatherViewModel.loadInitialWeather(city)
+    LaunchedEffect(query) {
+        weatherViewModel.loadInitialWeather(query)
     }
 
     LaunchedEffect(uiState) {
@@ -114,6 +123,10 @@ fun WeatherScreen(
 
     when (val state = uiState) {
         is WeatherUiState.Loading -> {
+            val loadingText = when (query) {
+                is WeatherQuery.ByCity -> "Sprawdzanie pogody dla: ${query.city}..."
+                is WeatherQuery.ByCoordinates -> "Sprawdzanie pogody dla bieżącego położenia..."
+            }
             Column(
                 modifier = modifier
                     .fillMaxSize()
@@ -124,27 +137,12 @@ fun WeatherScreen(
                 CircularProgressIndicator()
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
-                    text = "Sprawdzanie pogody dla: $city...",
+                    text = loadingText,
                     style = MaterialTheme.typography.bodyLarge
                 )
             }
         }
         is WeatherUiState.Success -> {
-            if (!isOnline) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Brak połączenia z internetem — odświeżanie niedostępne.",
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-            }
             val locale = LocalConfiguration.current.locales[0]
             val current = state.data
 
@@ -161,6 +159,22 @@ fun WeatherScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
+                    if (!isOnline) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Brak połączenia z internetem — odświeżanie niedostępne.",
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+
                     if (state.refreshError != null) {
                         Card(
                             colors = CardDefaults.cardColors(
@@ -177,7 +191,6 @@ fun WeatherScreen(
                         }
                     }
 
-                    // Nagłówek z ikoną warunków pogodowych pobraną z sieci przez Coil 3 (Zadanie 4)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
