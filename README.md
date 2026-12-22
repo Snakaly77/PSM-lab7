@@ -64,15 +64,3 @@ Aplikacja pobierająca aktualną pogodę z serwisu OpenWeatherMap po szyfrowanym
 * `WorkScheduler` planuje **unikalne** zadanie cykliczne (`ExistingPeriodicWorkPolicy.KEEP`) z minimalnym dozwolonym okresem **15 minut** i ograniczeniem `NetworkType.CONNECTED`. Wyłączenie przełącznika powiadomień odwołuje zaplanowaną pracę (`cancelUniqueWork`).
 * Powiadomienie jest wysyłane wyłącznie przy zauważalnej zmianie względem poprzednio zapisanego odczytu (`LastWeatherSnapshot`): zmiana miasta, zmiana temperatury o co najmniej `2.0°C` lub zmiana kategorii warunków pogodowych.
 
-### Przydatne komendy diagnostyczne (`adb`)
-```powershell
-# Wymuszenie lokalizacji w emulatorze (kolejność: lon lat)
-adb emu geo fix 18.6714 50.2945
-
-# Podgląd stanu dostawców lokalizacji
-adb shell dumpsys location
-
-# Sprawdzenie zaplanowanych zadań i ręczne uruchomienie pracy cyklicznej
-adb shell dumpsys jobscheduler
-adb shell cmd jobscheduler run -f com.example.lab7 <ID_ZADANIA>
-```
