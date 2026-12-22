@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
@@ -16,15 +17,21 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.lab7.ui.theme.Lab7Theme
 import kotlinx.coroutines.launch
@@ -87,6 +94,20 @@ private fun openAppSettings(context: Context) {
     context.startActivity(intent)
 }
 
+private fun openNotificationSettings(context: Context) {
+    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+    } else {
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)
+        )
+    }
+    context.startActivity(intent)
+}
+
 @Composable
 fun CityInputScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -104,6 +125,15 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
     var showLocationRationale by remember { mutableStateOf(false) }
     var isNavigating by remember { mutableStateOf(false) }
     var isFetchingLocation by remember { mutableStateOf(false) }
+
+    var notificationsEnabled by rememberSaveable {
+        mutableStateOf(
+            CityPreferences.isNotificationsEnabled(context) &&
+                    NotificationHelper.canPostNotifications(context)
+        )
+    }
+    var notificationMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var showNotificationRationale by remember { mutableStateOf(false) }
 
     val weatherLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -173,6 +203,61 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
         locationPermissionLauncher.launch(LOCATION_PERMISSIONS)
     }
 
+    val enableNotificationsIfAllowed: () -> Unit = {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            notificationsEnabled = false
+            CityPreferences.setNotificationsEnabled(context, false)
+            notificationMessage =
+                "Powiadomienia dla aplikacji są wyłączone w ustawieniach systemowych."
+            openNotificationSettings(context)
+        } else if (!NotificationHelper.isChannelEnabled(context)) {
+            notificationsEnabled = false
+            CityPreferences.setNotificationsEnabled(context, false)
+            notificationMessage =
+                "Kanał „${NotificationHelper.CHANNEL_NAME}” jest wyłączony w ustawieniach."
+            openNotificationSettings(context)
+        } else {
+            notificationsEnabled = true
+            CityPreferences.setNotificationsEnabled(context, true)
+            notificationMessage =
+                "Powiadomienia włączone (kanał: „${NotificationHelper.CHANNEL_NAME}”)."
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            Log.d("WEATHER_NOTIFY", "Przyznano uprawnienie POST_NOTIFICATIONS")
+            enableNotificationsIfAllowed()
+        } else {
+            Log.d("WEATHER_NOTIFY", "Odmówiono uprawnienia POST_NOTIFICATIONS")
+            notificationsEnabled = false
+            CityPreferences.setNotificationsEnabled(context, false)
+            notificationMessage =
+                "Brak zgody na powiadomienia. Reszta aplikacji działa bez zmian."
+        }
+    }
+
+    val launchNotificationRequest: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            CityPreferences.markNotificationPermissionAsked(context)
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            enableNotificationsIfAllowed()
+        }
+    }
+
+    // Aktualizacja stanu przełącznika po powrocie z ustawień systemowych
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val allowed = NotificationHelper.canPostNotifications(context)
+        if (CityPreferences.isNotificationsEnabled(context) && !allowed) {
+            notificationsEnabled = false
+            CityPreferences.setNotificationsEnabled(context, false)
+            notificationMessage = "Powiadomienia lub kanał zostały wyłączone w ustawieniach."
+        }
+    }
+
     if (showLocationRationale) {
         AlertDialog(
             onDismissRequest = { showLocationRationale = false },
@@ -202,9 +287,39 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
         )
     }
 
+    if (showNotificationRationale) {
+        AlertDialog(
+            onDismissRequest = { showNotificationRationale = false },
+            title = { Text("Powiadomienia o pogodzie") },
+            text = {
+                Text(
+                    "Zgoda na powiadomienia pozwala informować Cię o zmianach pogody w kanale " +
+                            "„${NotificationHelper.CHANNEL_NAME}”. Bez niej wyszukiwanie i lokalizacja " +
+                            "nadal działają normalnie."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showNotificationRationale = false
+                        launchNotificationRequest()
+                    }
+                ) {
+                    Text("Kontynuuj")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNotificationRationale = false }) {
+                    Text("Anuluj")
+                }
+            }
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -311,6 +426,100 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Powiadomienia o pogodzie",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Kanał: ${NotificationHelper.CHANNEL_NAME}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Switch(
+                        checked = notificationsEnabled,
+                        onCheckedChange = { shouldEnable ->
+                            if (!shouldEnable) {
+                                notificationsEnabled = false
+                                CityPreferences.setNotificationsEnabled(context, false)
+                                notificationMessage = "Powiadomienia wyłączone."
+                                return@Switch
+                            }
+
+                            val activity = context.findActivity()
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !NotificationHelper.hasNotificationPermission(context)
+                            ) {
+                                val shouldShowRationale = activity != null &&
+                                        ActivityCompat.shouldShowRequestPermissionRationale(
+                                            activity,
+                                            Manifest.permission.POST_NOTIFICATIONS
+                                        )
+                                when {
+                                    shouldShowRationale -> {
+                                        showNotificationRationale = true
+                                    }
+                                    CityPreferences.wasNotificationPermissionAsked(context) -> {
+                                        notificationMessage =
+                                            "Zgoda na powiadomienia została zablokowana — włącz ją w ustawieniach."
+                                        openNotificationSettings(context)
+                                    }
+                                    else -> {
+                                        launchNotificationRequest()
+                                    }
+                                }
+                            } else {
+                                enableNotificationsIfAllowed()
+                            }
+                        }
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val sent = NotificationHelper.sendWeatherNotification(
+                            context = context,
+                            title = "Pogoda — powiadomienie próbne",
+                            message = "Kanał „${NotificationHelper.CHANNEL_NAME}” działa. Dotknij, aby otworzyć aplikację."
+                        )
+                        notificationMessage = if (sent) {
+                            "Wysłano próbne powiadomienie — rozwiń pasek powiadomień."
+                        } else {
+                            "Nie wysłano — sprawdź zgodę i włączenie kanału „${NotificationHelper.CHANNEL_NAME}” w ustawieniach."
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Wyślij próbne powiadomienie")
+                }
+
+                if (notificationMessage != null) {
+                    Text(
+                        text = notificationMessage!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
     }
 }
